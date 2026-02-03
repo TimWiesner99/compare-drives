@@ -219,8 +219,21 @@ $SizeMismatches = @()
 
 Write-Host "Comparing file lists..." -ForegroundColor Cyan
 
-# Files missing in destination
-foreach ($relPath in $SourceHash.Keys) {
+# Files missing in destination (with progress)
+$SourceKeys = @($SourceHash.Keys)
+$TotalSourceFiles = $SourceKeys.Count
+$Step1Counter = 0
+$Step1ProgressInterval = [Math]::Max(1, [Math]::Floor($TotalSourceFiles / 100))
+
+foreach ($relPath in $SourceKeys) {
+    $Step1Counter++
+
+    # Update progress every interval or at the end
+    if ($Step1Counter % $Step1ProgressInterval -eq 0 -or $Step1Counter -eq $TotalSourceFiles) {
+        $PercentComplete = [Math]::Round(($Step1Counter / $TotalSourceFiles) * 100, 1)
+        Write-Progress -Activity "Step 1: Comparing source files" -Status "$Step1Counter of $TotalSourceFiles files ($PercentComplete%)" -PercentComplete $PercentComplete
+    }
+
     if (-not $DestHash.ContainsKey($relPath)) {
         $MissingInDest += [PSCustomObject]@{
             RelativePath = $relPath
@@ -235,8 +248,23 @@ foreach ($relPath in $SourceHash.Keys) {
     }
 }
 
-# Files extra in destination (not in source)
-foreach ($relPath in $DestHash.Keys) {
+Write-Progress -Activity "Step 1: Comparing source files" -Completed
+
+# Files extra in destination (not in source) - with progress
+$DestKeys = @($DestHash.Keys)
+$TotalDestFiles = $DestKeys.Count
+$Step1Counter = 0
+$Step1ProgressInterval = [Math]::Max(1, [Math]::Floor($TotalDestFiles / 100))
+
+foreach ($relPath in $DestKeys) {
+    $Step1Counter++
+
+    # Update progress every interval or at the end
+    if ($Step1Counter % $Step1ProgressInterval -eq 0 -or $Step1Counter -eq $TotalDestFiles) {
+        $PercentComplete = [Math]::Round(($Step1Counter / $TotalDestFiles) * 100, 1)
+        Write-Progress -Activity "Step 1: Checking for extra files in destination" -Status "$Step1Counter of $TotalDestFiles files ($PercentComplete%)" -PercentComplete $PercentComplete
+    }
+
     if (-not $SourceHash.ContainsKey($relPath)) {
         $ExtraInDest += [PSCustomObject]@{
             RelativePath = $relPath
@@ -244,6 +272,8 @@ foreach ($relPath in $DestHash.Keys) {
         }
     }
 }
+
+Write-Progress -Activity "Step 1: Checking for extra files in destination" -Completed
 
 $Step1HasDifferences = ($MissingInDest.Count -gt 0) -or ($ExtraInDest.Count -gt 0) -or ($SizeMismatches.Count -gt 0)
 
@@ -328,12 +358,14 @@ Write-Host "This may take a while for large files..." -ForegroundColor Yellow
 Write-Host ""
 
 $Step2Start = Get-Date
-$ProcessedCount = 0
 $ChecksumMismatches = [System.Collections.Concurrent.ConcurrentBag[PSObject]]::new()
 $Errors = [System.Collections.Concurrent.ConcurrentBag[PSObject]]::new()
 
-# Progress tracking
-$ProgressActivity = "Computing checksums"
+# Progress tracking with synchronized counter
+$ProgressCounter = [hashtable]::Synchronized(@{
+    Completed = 0
+    TotalBytes = 0
+})
 
 $SourceFiles | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
     $file = $_
@@ -341,28 +373,30 @@ $SourceFiles | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
     $dstPath = $using:DestPath
     $mismatches = $using:ChecksumMismatches
     $errors = $using:Errors
-    
+    $progress = $using:ProgressCounter
+    $total = $using:TotalFiles
+
     $srcFullPath = Join-Path $srcPath $file.RelativePath
     $dstFullPath = Join-Path $dstPath $file.RelativePath
-    
+
     # Compute hashes
     try {
         $md5 = [System.Security.Cryptography.MD5]::Create()
-        
+
         # Source hash
         $srcStream = [System.IO.File]::OpenRead($srcFullPath)
         $srcHash = [BitConverter]::ToString($md5.ComputeHash($srcStream)) -replace '-', ''
         $srcStream.Close()
         $srcStream.Dispose()
-        
+
         # Destination hash
         $dstStream = [System.IO.File]::OpenRead($dstFullPath)
         $dstHash = [BitConverter]::ToString($md5.ComputeHash($dstStream)) -replace '-', ''
         $dstStream.Close()
         $dstStream.Dispose()
-        
+
         $md5.Dispose()
-        
+
         if ($srcHash -ne $dstHash) {
             $mismatches.Add([PSCustomObject]@{
                 RelativePath = $file.RelativePath
@@ -377,9 +411,20 @@ $SourceFiles | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
             Error        = $_.Exception.Message
         })
     }
-} -AsJob | Receive-Job -Wait -AutoRemoveJob
 
-# Also show simple progress (since parallel progress is complex)
+    # Update progress counter (thread-safe)
+    $progress.Completed++
+    $progress.TotalBytes += $file.Size
+
+    # Display progress periodically (every ~1% or at least every 50 files)
+    $interval = [Math]::Max(1, [Math]::Floor($total / 100))
+    if ($progress.Completed % $interval -eq 0 -or $progress.Completed -eq $total) {
+        $pct = [Math]::Round(($progress.Completed / $total) * 100, 1)
+        Write-Host "`rStep 2 Progress: $($progress.Completed) / $total files ($pct%)" -NoNewline
+    }
+}
+
+Write-Host ""
 Write-Host "Checksum comparison complete." -ForegroundColor Green
 
 $Step2Duration = (Get-Date) - $Step2Start
