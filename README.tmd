@@ -1,0 +1,9 @@
+Generally, run this script as:
+
+.\Compare-Drives.ps1 -SourcePath "D:\" -DestPath "E:\" -ReportPath "C:\comparison_report.txt"
+
+
+
+On VPRO laptop, run in PowerShell 7 as:
+
+pwsh -ExecutionPolicy Bypass -File "C:\Users\T.Wiesner\Software\compare-drives\Compare-Drives.ps1" -SourcePath "D:\" -DestPath "E:\" -ReportPath "C:\Users\T.Wiesner\OneDrive - VPRO\Bureaublad\comparison_report.txt"
